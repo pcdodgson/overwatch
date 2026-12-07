@@ -1,0 +1,228 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black">
+<title>Overwatch</title>
+<style>
+/* VOICE: a quiet night instrument; few words, big numbers.
+   IDEA: a red-lit field compass you read in the dark.
+   PICTURE: one large arrow pointing at the target, distance under it.
+   COLOUR and TYPE: black ground, dim red ink to keep night vision; system font, large numerals.
+   LAYOUT: one column, thumb-sized buttons, works with gloves. */
+:root{color-scheme:dark;--bg:#000;--ink:#d23a2a;--dim:#7a2318;--line:#3a120c}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 -apple-system,system-ui,sans-serif;
+  padding:max(14px,env(safe-area-inset-top)) max(14px,env(safe-area-inset-right)) max(20px,env(safe-area-inset-bottom)) max(14px,env(safe-area-inset-left));max-width:560px;margin-inline:auto}
+h1{font-size:20px;margin:0 0 8px;font-weight:600;letter-spacing:.02em}
+h2{font-size:17px;margin:22px 0 8px;font-weight:600}
+.dial{position:relative;aspect-ratio:1;max-width:340px;margin:6px auto 0}
+.dial svg{width:100%;height:100%}
+#arrow{transition:transform .6s ease}
+@media(prefers-reduced-motion:reduce){#arrow{transition:none}}
+.big{text-align:center;font-size:clamp(40px,14vw,64px);font-weight:700;line-height:1;font-variant-numeric:tabular-nums}
+.sub{text-align:center;color:var(--dim);min-height:1.5em}
+.said{text-align:center;font-size:20px;min-height:1.6em;margin-top:6px}
+button,select,input{font:inherit;color:var(--ink);background:#0d0302;border:1px solid var(--line);border-radius:10px;min-height:52px;padding:10px 14px}
+button{font-weight:600;cursor:pointer}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
+.go{width:100%;font-size:22px;min-height:72px;margin-top:12px;background:#2a0905}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}.row>*{flex:1 1 140px}
+select{width:100%}
+ul{list-style:none;padding:0;margin:0}
+li{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+li span{flex:1;overflow-wrap:anywhere}li small{color:var(--dim)}
+li button{min-height:44px;padding:6px 12px}
+label{display:flex;align-items:center;gap:10px;margin-top:10px;color:var(--ink)}
+label input{min-height:0;width:24px;height:24px}
+.note{color:var(--dim);font-size:15px}
+details{margin-top:18px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center}
+</style>
+</head>
+<body>
+<h1>Overwatch</h1>
+
+<div class="dial" aria-hidden="true">
+  <svg viewBox="-100 -100 200 200">
+    <circle r="92" fill="none" stroke="var(--line)" stroke-width="2"/>
+    <circle r="62" fill="none" stroke="var(--line)" stroke-width="1"/>
+    <line x1="0" y1="-98" x2="0" y2="-86" stroke="var(--dim)" stroke-width="3"/>
+    <g id="arrow"><path d="M0,-80 L22,10 L0,-6 L-22,10 Z" fill="var(--ink)"/></g>
+  </svg>
+</div>
+<div class="big" id="dist">--</div>
+<div class="sub" id="meta">Pick a waypoint and press Start</div>
+<div class="said" id="said" aria-live="polite"></div>
+
+<select id="target" aria-label="Target waypoint"></select>
+<button class="go" id="go">Start</button>
+<div class="row">
+  <button id="status">Say status</button>
+  <button id="mark">Mark this spot</button>
+</div>
+<label><input type="checkbox" id="compass"> Use phone compass (when holding the phone)</label>
+
+<h2>Waypoints</h2>
+<ul id="list"></ul>
+<div class="row">
+  <input id="wname" placeholder="Name" autocomplete="off">
+  <input id="wcoord" placeholder="46.9, -88.6" inputmode="decimal" autocomplete="off">
+</div>
+<div class="row"><button id="add">Add waypoint</button></div>
+<p class="note">Waypoints stay on this phone only. Paste coordinates as latitude, longitude.</p>
+
+<details>
+  <summary>How to use it in the woods</summary>
+  <p class="note">Add this page to your Home Screen (Share, Add to Home Screen). Turn the ring switch off silent, connect your AirPods, pick a waypoint, press Start, then put the phone in an inside pocket with the screen on. Walk a few steps so it can tell which way you are going. It stays quiet while you are on line, says "bear left" or "bear right" when you drift, and calls the distance about every 75 yards. If the screen locks, the voice stops.</p>
+</details>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const C = {dead:15, big:45, arrive:8, close:20, maxAcc:25, minSpeed:0.4, every:70, repeat:6};
+let wps = load(), running = false, watchId = null, lock = null, last = null, lastSpoken = 0,
+    lastCall = Infinity, fixes = [], compassHdg = null, voice = null;
+
+function load(){ try { return JSON.parse(localStorage.getItem('ow-wps')) || [] } catch { return [] } }
+function save(){ try { localStorage.setItem('ow-wps', JSON.stringify(wps)) } catch {} }
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+function render(){
+  const sel = $('target').value;
+  $('target').innerHTML = wps.length ? wps.map((w,i)=>`<option value="${i}">${esc(w.name)}</option>`).join('')
+    : '<option value="">No waypoints yet: mark or add one</option>';
+  if (sel && wps[sel]) $('target').value = sel;
+  $('list').innerHTML = wps.map((w,i)=>`<li><span>${esc(w.name)}<br><small>${w.lat.toFixed(5)}, ${w.lon.toFixed(5)}</small></span><button data-del="${i}" aria-label="Delete ${esc(w.name)}">Delete</button></li>`).join('');
+}
+
+const rad = d => d*Math.PI/180;
+function dist(a,b){ const R=6371000,dp=rad(b.lat-a.lat),dl=rad(b.lon-a.lon);
+  const h=Math.sin(dp/2)**2+Math.cos(rad(a.lat))*Math.cos(rad(b.lat))*Math.sin(dl/2)**2; return 2*R*Math.atan2(Math.sqrt(h),Math.sqrt(1-h)); }
+function bearing(a,b){ const y=Math.sin(rad(b.lon-a.lon))*Math.cos(rad(b.lat));
+  const x=Math.cos(rad(a.lat))*Math.sin(rad(b.lat))-Math.sin(rad(a.lat))*Math.cos(rad(b.lat))*Math.cos(rad(b.lon-a.lon));
+  return (Math.atan2(y,x)*180/Math.PI+360)%360; }
+function err(h,t){ let d=((t-h)%360+360)%360; return d>180?d-360:d; }
+const yards = m => Math.round(m*1.0936);
+
+// Direction of travel: average over the last ~25 m walked, steadier than one GPS reading under trees.
+function course(){
+  if ($('compass').checked && compassHdg != null) return compassHdg;
+  if (fixes.length < 2) return null;
+  const now = fixes[fixes.length-1];
+  for (let i = fixes.length-2; i >= 0; i--) {
+    if (now.t - fixes[i].t > 30000) break;
+    if (dist(fixes[i], now) >= 25) return bearing(fixes[i], now);
+  }
+  const g = now.hdg;
+  return (g != null && !isNaN(g) && now.spd >= C.minSpeed) ? g : null;
+}
+
+function speak(text, force){
+  $('said').textContent = text;
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    if (voice) u.voice = voice;
+    u.rate = 1.05;
+    speechSynthesis.speak(u);
+  } catch {}
+  lastSpoken = Date.now();
+}
+const due = s => Date.now() - lastSpoken >= s*1000;
+
+function step(){
+  const t = wps[$('target').value];
+  if (!t || !last) return;
+  const d = dist(last, t), b = bearing(last, t), h = course();
+  $('dist').textContent = yards(d) + ' yd';
+  $('meta').textContent = `GPS ±${Math.round(last.acc*1.0936)} yd · ${t.name}` + (h==null ? ' · walk to get heading' : '');
+  $('arrow').style.transform = `rotate(${h==null ? 0 : err(h,b)}deg)`;
+  $('arrow').style.opacity = h==null ? .35 : 1;
+  if (last.acc > C.maxAcc) { if (due(30)) speak('GPS is weak here. Hold your line.'); return; }
+  if (d <= C.arrive) { if (due(30)) speak(`You've reached ${t.name}.`); return; }
+  if (d <= C.close) { if (due(10)) speak(`Close. ${t.name} is about ${yards(d)} yards. Look around.`); return; }
+  if (h == null) { if (due(20)) speak('Walk a few steps so I can get your heading.'); return; }
+  const e = err(h,b), m = Math.abs(e), side = e > 0 ? 'right' : 'left';
+  if (m > 135) { if (due(C.repeat)) speak(`Turn around. ${t.name} is behind you.`); return; }
+  if (m > C.big) { if (due(C.repeat)) speak(`Turn ${side}, about ${Math.round(m/10)*10} degrees.`); return; }
+  if (m > C.dead) { if (due(C.repeat)) speak(`Bear ${side}.`); return; }
+  if (lastCall === Infinity || lastCall - d >= C.every) { lastCall = d; speak(`On course. ${yards(d)} yards.`); }
+}
+
+function onFix(p){
+  const c = p.coords;
+  last = {lat:c.latitude, lon:c.longitude, acc:c.accuracy, hdg:c.heading, spd:c.speed||0, t:p.timestamp||Date.now()};
+  fixes.push(last); if (fixes.length > 60) fixes.shift();
+  if (running) step();
+}
+function onErr(e){ $('meta').textContent = 'Location error: ' + e.message + '. Allow location for this site in Settings.'; }
+
+async function start(){
+  if (!wps[$('target').value]) { speak('Add a waypoint first.'); return; }
+  running = true; lastCall = Infinity; lastSpoken = 0; fixes = [];
+  $('go').textContent = 'Stop';
+  speak(`Overwatch on. Heading for ${wps[$('target').value].name}.`);
+  try { lock = await navigator.wakeLock.request('screen'); } catch { $('meta').textContent = 'Could not keep the screen on: turn off Auto-Lock in Settings.'; }
+  if (watchId == null) watchId = navigator.geolocation.watchPosition(onFix, onErr, {enableHighAccuracy:true, maximumAge:0, timeout:20000});
+}
+function stop(){
+  running = false; $('go').textContent = 'Start';
+  if (watchId != null) { navigator.geolocation.clearWatch(watchId); watchId = null; }
+  try { lock && lock.release(); } catch {} lock = null;
+  speak('Overwatch off.');
+}
+
+$('go').addEventListener('click', () => running ? stop() : start());
+$('status').addEventListener('click', () => {
+  const t = wps[$('target').value];
+  if (!t || !last) { speak('No position yet.'); return; }
+  const h = course(), d = dist(last,t), b = bearing(last,t);
+  let s = `${t.name}, ${yards(d)} yards`;
+  if (h != null) { const e = err(h,b); s += Math.abs(e) <= C.dead ? ', straight ahead.' : `, ${Math.round(Math.abs(e)/10)*10} degrees to your ${e>0?'right':'left'}.`; }
+  else s += '. Walk a few steps for direction.';
+  speak(s);
+});
+$('mark').addEventListener('click', () => {
+  navigator.geolocation.getCurrentPosition(p => {
+    const name = ($('wname').value.trim()) || `Mark ${wps.length+1}`;
+    wps.push({name, lat:p.coords.latitude, lon:p.coords.longitude}); save(); render();
+    $('target').value = wps.length-1; $('wname').value = '';
+    speak(`Saved ${name}, accurate to ${Math.round(p.coords.accuracy*1.0936)} yards.`);
+  }, onErr, {enableHighAccuracy:true, timeout:20000});
+});
+$('add').addEventListener('click', () => {
+  const m = $('wcoord').value.match(/(-?\d+(?:\.\d+)?)\s*[, ]\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) { $('said').textContent = 'Enter coordinates like 46.9, -88.6'; return; }
+  const lat = +m[1], lon = +m[2];
+  if (Math.abs(lat) > 90 || Math.abs(lon) > 180) { $('said').textContent = 'Those coordinates are out of range.'; return; }
+  wps.push({name: $('wname').value.trim() || `Waypoint ${wps.length+1}`, lat, lon}); save(); render();
+  $('wname').value = ''; $('wcoord').value = '';
+});
+$('list').addEventListener('click', e => {
+  const i = e.target.dataset && e.target.dataset.del;
+  if (i == null) return;
+  wps.splice(+i, 1); save(); render();
+});
+$('compass').addEventListener('change', async e => {
+  if (!e.target.checked) { compassHdg = null; return; }
+  try {
+    if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+      if (await DeviceOrientationEvent.requestPermission() !== 'granted') throw 0;
+    }
+    addEventListener('deviceorientation', ev => {
+      if (ev.webkitCompassHeading != null) compassHdg = ev.webkitCompassHeading;
+      else if (ev.absolute && ev.alpha != null) compassHdg = (360 - ev.alpha) % 360;
+    });
+  } catch { e.target.checked = false; $('said').textContent = 'Compass permission was refused.'; }
+});
+document.addEventListener('visibilitychange', async () => {
+  if (running && document.visibilityState === 'visible') { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
+});
+function pickVoice(){ const v = speechSynthesis.getVoices(); voice = v.find(x => /en-US/.test(x.lang) && /Enhanced|Premium/.test(x.name)) || v.find(x => /en-US/.test(x.lang)) || null; }
+try { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; } catch {}
+render();
+}
+</script>
+</body>
