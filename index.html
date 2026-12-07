@@ -70,22 +70,54 @@ details{margin-top:18px}summary{cursor:pointer;min-height:44px;display:flex;alig
   <input id="wname" placeholder="Name" autocomplete="off">
   <input id="wcoord" placeholder="46.9, -88.6" inputmode="decimal" autocomplete="off">
 </div>
-<div class="row"><button id="add">Add waypoint</button></div>
-<p class="note">Waypoints stay on this phone only. Paste coordinates as latitude, longitude.</p>
+<div class="row"><button id="add">Add waypoint</button><button id="imp">Import GPX file</button></div>
+<input type="file" id="gpx" hidden>
+<p class="note" id="bnote">No property boundary loaded.</p>
+<p class="note">Waypoints and boundary stay on this phone only. Paste coordinates as latitude, longitude, or import a GPX file: its waypoints are added and its track becomes the boundary.</p>
 
 <details>
   <summary>How to use it in the woods</summary>
-  <p class="note">Add this page to your Home Screen (Share, Add to Home Screen). Turn the ring switch off silent, connect your AirPods, pick a waypoint, press Start, then put the phone in an inside pocket with the screen on. Walk a few steps so it can tell which way you are going. It stays quiet while you are on line, says "bear left" or "bear right" when you drift, and calls the distance about every 75 yards. If the screen locks, the voice stops.</p>
+  <p class="note">Add this page to your Home Screen (Share, Add to Home Screen). Turn the ring switch off silent, connect your AirPods, pick a waypoint, press Start, then put the phone in an inside pocket with the screen on. Walk a few steps so it can tell which way you are going. It warns you when you come within about 15 yards of the property line, stays quiet while you are on line, says "bear left" or "bear right" when you drift, and calls the distance about every 75 yards. If the screen locks, the voice stops.</p>
 </details>
 
 <script>
 {
 const $ = id => document.getElementById(id);
 const C = {dead:15, big:45, arrive:8, close:20, maxAcc:25, minSpeed:0.4, every:70, repeat:6};
-let wps = load(), running = false, watchId = null, lock = null, last = null, lastSpoken = 0,
+let bnd = loadB(), lastWarn = 0, wps = load(), running = false, watchId = null, lock = null, last = null, lastSpoken = 0,
     lastCall = Infinity, fixes = [], compassHdg = null, voice = null;
 
 function load(){ try { return JSON.parse(localStorage.getItem('ow-wps')) || [] } catch { return [] } }
+function loadB(){ try { return JSON.parse(localStorage.getItem('ow-bnd')) || null } catch { return null } }
+function saveB(){ try { localStorage.setItem('ow-bnd', JSON.stringify(bnd)) } catch {} }
+function bInfo(){ $('bnote').textContent = bnd ? `Property boundary loaded (${bnd.length} points). Warns within 15 yards of the line.` : 'No property boundary loaded.'; }
+// Boundary: local flat-earth metres around the walker, fine at property scale.
+function toXY(o,p){ return [rad(p.lon-o.lon)*6371000*Math.cos(rad(o.lat)), rad(p.lat-o.lat)*6371000]; }
+function edge(o){
+  let best = Infinity, bp = null, inside = false;
+  for (let i=0, j=bnd.length-1; i<bnd.length; j=i++) {
+    const [ax,ay] = toXY(o,bnd[j]), [bx,by] = toXY(o,bnd[i]);
+    if ((ay>0) !== (by>0) && 0 < (bx-ax)*(0-ay)/(by-ay)+ax) inside = !inside;
+    const dx=bx-ax, dy=by-ay, L=dx*dx+dy*dy, t=L ? Math.max(0,Math.min(1,-(ax*dx+ay*dy)/L)) : 0;
+    const px=ax+t*dx, py=ay+t*dy, d=Math.hypot(px,py);
+    if (d < best) { best = d; bp = (Math.atan2(px,py)*180/Math.PI+360)%360; }
+  }
+  return {inside, d:best, brg:bp};
+}
+function checkBoundary(){
+  if (!bnd || bnd.length < 3 || !last || last.acc > C.maxAcc) return false;
+  const e = edge(last), h = course();
+  if (e.inside && e.d > 14) return false;
+  if (Date.now() - lastWarn < 45000) return false;
+  lastWarn = Date.now();
+  if (!e.inside) speak('You are outside the property line.');
+  else {
+    let where = '';
+    if (h != null) { const r = err(h, e.brg); where = Math.abs(r) < 45 ? ' ahead' : Math.abs(r) > 135 ? ' behind you' : ` to your ${r>0?'right':'left'}`; }
+    speak(`Property line ${yards(e.d)} yards${where}.`);
+  }
+  return true;
+}
 function save(){ try { localStorage.setItem('ow-wps', JSON.stringify(wps)) } catch {} }
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
@@ -155,7 +187,7 @@ function onFix(p){
   const c = p.coords;
   last = {lat:c.latitude, lon:c.longitude, acc:c.accuracy, hdg:c.heading, spd:c.speed||0, t:p.timestamp||Date.now()};
   fixes.push(last); if (fixes.length > 60) fixes.shift();
-  if (running) step();
+  if (running && !checkBoundary()) step();
 }
 function onErr(e){ $('meta').textContent = 'Location error: ' + e.message + '. Allow location for this site in Settings.'; }
 
@@ -222,7 +254,28 @@ document.addEventListener('visibilitychange', async () => {
 });
 function pickVoice(){ const v = speechSynthesis.getVoices(); voice = v.find(x => /en-US/.test(x.lang) && /Enhanced|Premium/.test(x.name)) || v.find(x => /en-US/.test(x.lang)) || null; }
 try { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; } catch {}
-render();
+$('imp').addEventListener('click', () => $('gpx').click());
+$('gpx').addEventListener('change', async e => {
+  const f = e.target.files[0]; if (!f) return;
+  try {
+    const x = new DOMParser().parseFromString(await f.text(), 'application/xml');
+    const pt = n => ({lat:+n.getAttribute('lat'), lon:+n.getAttribute('lon')});
+    let added = 0;
+    for (const w of x.getElementsByTagNameNS('*','wpt')) {
+      const p = pt(w), nm = w.getElementsByTagNameNS('*','name')[0];
+      if (isNaN(p.lat) || isNaN(p.lon)) continue;
+      const name = (nm && nm.textContent.trim()) || `Waypoint ${wps.length+1}`;
+      if (wps.some(q => q.name === name)) continue;
+      wps.push({name, ...p}); added++;
+    }
+    const trk = [...x.getElementsByTagNameNS('*','trkpt'), ...x.getElementsByTagNameNS('*','rtept')].map(pt).filter(p => !isNaN(p.lat) && !isNaN(p.lon));
+    if (trk.length >= 3) { bnd = trk; saveB(); }
+    save(); render(); bInfo();
+    $('said').textContent = `Imported ${added} waypoints` + (trk.length >= 3 ? ' and the property boundary.' : '.');
+  } catch { $('said').textContent = 'Could not read that file as GPX.'; }
+  e.target.value = '';
+});
+render(); bInfo();
 }
 </script>
 </body>
