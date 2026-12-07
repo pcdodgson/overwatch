@@ -62,6 +62,13 @@ details{margin-top:18px}summary{cursor:pointer;min-height:44px;display:flex;alig
   <button id="status">Say status</button>
   <button id="mark">Mark this spot</button>
 </div>
+<h2>Voice</h2>
+<select id="voice" aria-label="Navigator voice"></select>
+<div class="row">
+  <label style="margin:0;flex:2 1 180px">Speed <input type="range" id="rate" min="0.7" max="1.4" step="0.05" value="1.05" style="flex:1;width:auto;min-height:44px"></label>
+  <button id="vtest">Test voice</button>
+</div>
+<p class="note">Want better voices? In iPhone Settings › Accessibility › Spoken Content › Voices › English, download a Premium or Enhanced voice, then reload this page.</p>
 <label><input type="checkbox" id="compass"> Use phone compass (when holding the phone)</label>
 
 <h2>Waypoints</h2>
@@ -157,7 +164,7 @@ function speak(text, force){
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     if (voice) u.voice = voice;
-    u.rate = 1.05;
+    u.rate = +$('rate').value || 1.05;
     speechSynthesis.speak(u);
   } catch {}
   lastSpoken = Date.now();
@@ -252,7 +259,22 @@ $('compass').addEventListener('change', async e => {
 document.addEventListener('visibilitychange', async () => {
   if (running && document.visibilityState === 'visible') { try { lock = await navigator.wakeLock.request('screen'); } catch {} }
 });
-function pickVoice(){ const v = speechSynthesis.getVoices(); voice = v.find(x => /en-US/.test(x.lang) && /Enhanced|Premium/.test(x.name)) || v.find(x => /en-US/.test(x.lang)) || null; }
+let vs = [];
+const pref = k => { try { return localStorage.getItem(k) } catch { return null } };
+const setPref = (k,v) => { try { localStorage.setItem(k,v) } catch {} };
+function pickVoice(){
+  vs = speechSynthesis.getVoices().filter(x => /^en/i.test(x.lang))
+    .sort((a,b) => (/Premium|Enhanced/.test(b.name) - /Premium|Enhanced/.test(a.name)) || a.name.localeCompare(b.name));
+  if (!vs.length) { $('voice').innerHTML = '<option>Default voice</option>'; return; }
+  const want = pref('ow-voice');
+  voice = vs.find(x => x.voiceURI === want) || vs.find(x => /en-US/.test(x.lang) && /Premium|Enhanced/.test(x.name)) || vs.find(x => /en-US/.test(x.lang)) || vs[0];
+  $('voice').innerHTML = vs.map((x,i) => `<option value="${i}">${esc(x.name)} (${esc(x.lang)})</option>`).join('');
+  $('voice').value = vs.indexOf(voice);
+}
+$('voice').addEventListener('change', e => { voice = vs[+e.target.value] || null; if (voice) setPref('ow-voice', voice.voiceURI); speak('This is Overwatch. Bear right.'); });
+$('rate').value = pref('ow-rate') || '1.05';
+$('rate').addEventListener('change', e => setPref('ow-rate', e.target.value));
+$('vtest').addEventListener('click', () => speak('This is Overwatch. Bear right. On course, 150 yards.'));
 try { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; } catch {}
 $('imp').addEventListener('click', () => $('gpx').click());
 $('gpx').addEventListener('change', async e => {
